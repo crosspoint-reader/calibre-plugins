@@ -28,8 +28,8 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
     PRODUCT_ID = [0xFFFF]
     BCD = [0xFFFF]
 
-    FORMATS = ['epub', 'xtc']
-    ALL_FORMATS = ['epub', 'xtc']
+    FORMATS = ['epub', 'xtc', 'xtch']
+    ALL_FORMATS = ['epub', 'xtc', 'xtch']
     SUPPORTS_SUB_DIRS = True
     MUST_READ_METADATA = False
     MANAGES_DEVICE_PRESENCE = True
@@ -197,8 +197,13 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
     def save_settings(self, config_widget):
         config_widget.save()
 
+    @classmethod
+    def _is_book_file(cls, name):
+        # /api/files only flags EPUBs (isEpub), so match other formats by extension.
+        return name.lower().endswith(tuple('.' + f for f in cls.FORMATS))
+
     def _list_files_recursive(self, path='/'):
-        """Return a flat list of (lpath, size) for all EPUB and XTC files on device."""
+        """Return a flat list of (lpath, size) for all book files on device."""
         results = []
         try:
             entries = self._http_get_json('/api/files', params={'path': path})
@@ -215,7 +220,7 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
                 entry_path = path + '/' + name
             if entry.get('isDirectory'):
                 results.extend(self._list_files_recursive(entry_path))
-            elif entry.get('isEpub') or entry.get('isXTC'):
+            elif entry.get('isEpub') or self._is_book_file(name):
                 results.append((entry_path, entry.get('size', 0)))
         return results
 
@@ -257,7 +262,8 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
                                 [(key, mc.entry_from_metadata(size, m))])
             # Last resort, opt-in: download the EPUB to read its exact identity,
             # for library books whose on-device filename doesn't match the title.
-            if meta is None and fetch_metadata:
+            # Calibre has no XTC metadata reader, so only EPUBs are downloaded.
+            if meta is None and fetch_metadata and lpath.lower().endswith('.epub'):
                 m = self._fetch_epub_identity(lpath)
                 if m is not None:
                     meta = m
