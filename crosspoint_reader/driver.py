@@ -46,6 +46,8 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
         self.device_port = None
         self.device_model = None  # 'X3' | 'X4' from /api/status
         self.last_discovery = 0.0
+        self.ejected = False
+        self.eject_misses = 0
         self.report_progress = lambda x, y: x
         self._debug_enabled = False
 
@@ -74,6 +76,19 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
         return None, None
 
     def detect_managed_devices(self, devices_on_system, force_refresh=False):
+        if self.ejected:
+            # Report the device as gone so Calibre drops it, and stay ejected
+            # until it leaves the network (two misses, so one lost UDP reply
+            # doesn't count).
+            self.last_discovery = 0.0
+            host, port = self._discover()
+            if host:
+                self.eject_misses = 0
+            else:
+                self.eject_misses += 1
+                if self.eject_misses >= 2:
+                    self.ejected = False
+            return None
         if self.is_connected:
             return self
         debug = PREFS['debug']
@@ -872,6 +887,8 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
 
     def eject(self):
         self.is_connected = False
+        self.ejected = True
+        self.eject_misses = 0
 
     def is_dynamically_controllable(self):
         return 'crosspoint'
