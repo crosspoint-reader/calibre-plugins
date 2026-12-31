@@ -107,7 +107,11 @@ def split_text_sentences(text, target, limit=None):
     start = 0
     while len(text) - start > limit:
         cut = None
-        for match in SENTENCE_END_RE.finditer(text, start, start + limit):
+        # XML normalizes CRLF to one newline. A tag between them makes two.
+        end = start + limit
+        if text.startswith('\r\n', end - 1):
+            end -= 1
+        for match in SENTENCE_END_RE.finditer(text, start, end):
             if cut is not None and match.end() > start + target:
                 break
             cut = match.end()

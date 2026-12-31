@@ -237,6 +237,16 @@ class PositionMapTest(unittest.TestCase):
         source, optimized = self.read_bodies()
         self.assertEqual(source, optimized)
 
+    def test_crlf_at_split_limit_is_one_newline_in_the_position_map(self):
+        text = 'word ' * 319 + 'End.\r\n' + 'tail ' * 400
+        self.assertEqual(text[textsplit.PARA_LIMIT - 1:textsplit.PARA_LIMIT + 1], '\r\n')
+        write_fixture(self.source, long=False, first_prefix='<p>%s</p>' % text)
+        self.optimize()
+        position_map = self.read_map()
+        source, optimized = self.read_bodies()
+        self.assertEqual(position_map['status'], 'mapped')
+        self.assert_ranges(position_map, source, optimized)
+
     def test_quoted_dialogue_keeps_sentences_and_reading_positions(self):
         line = '“Which trail winds past the old bridge?” '
         write_fixture(self.source, long=False, first_prefix='<p><em>%s</em></p>' % (line * 50))
