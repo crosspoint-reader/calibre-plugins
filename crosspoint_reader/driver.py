@@ -152,6 +152,7 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
         device_info = {
             'device_store_uuid': 'crosspoint-' + host.replace('.', '-'),
             'device_name': 'CrossPoint Reader',
+            'location_code': 'main',
             'device_version': '1',
         }
         return (self.gui_name, '1', '1', '', {'main': device_info})
