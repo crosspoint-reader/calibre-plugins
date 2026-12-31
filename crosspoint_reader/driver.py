@@ -799,19 +799,32 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
 
     def prepare_addable_books(self, paths):
         """Download each selection for Calibre's Add to library action."""
-        from calibre.ptempfile import PersistentTemporaryFile
+        from calibre import sanitize_file_name
+        from calibre.ptempfile import PersistentTemporaryDirectory
+        from calibre.utils.filenames import shorten_components_to
 
         results = []
         for path in paths:
             temp_path = None
             try:
                 remote = self._normalize_device_path(path)
-                with PersistentTemporaryFile(suffix=os.path.splitext(remote)[1]) as tf:
+                # Calibre can read metadata from the basename. Isolate equal
+                # names from different folders instead of renaming the books.
+                folder = PersistentTemporaryDirectory()
+                name = sanitize_file_name(os.path.basename(remote))
+                limit = max(16, 245 - len(folder)) if os.name == 'nt' else 254
+                name, = shorten_components_to(limit, [name])
+                if os.name == 'nt':
+                    from pathlib import PureWindowsPath
+                    reserved = getattr(os.path, 'isreserved', lambda n: PureWindowsPath(n).is_reserved())
+                    if reserved(name):
+                        name = '_' + name
+                with open(os.path.join(folder, name), 'xb') as tf:
                     temp_path = tf.name
                     self.get_file(remote, tf)
             except Exception as exc:
                 results.append((path, exc, traceback.format_exc()))
-                # PersistentTemporaryFile otherwise keeps partial downloads until exit.
+                # Calibre otherwise keeps partial downloads until exit.
                 if temp_path is not None:
                     with suppress(OSError):
                         os.remove(temp_path)

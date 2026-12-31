@@ -44,13 +44,18 @@ class BackloadingTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.files = []
 
-        def temporary_file(suffix):
-            f = tempfile.NamedTemporaryFile(dir=directory.name, suffix=suffix, delete=False)
-            self.files.append(f)
-            return f
+        def download(path, outfile):
+            self.files.append(outfile)
+            return CrossPointDevice.get_file(self.device, path, outfile)
 
-        self.ptempfile = SimpleNamespace(PersistentTemporaryFile=temporary_file)
-        modules = patch.dict(sys.modules, {'calibre.ptempfile': self.ptempfile})
+        self.device.get_file = download
+        self.ptempfile = SimpleNamespace(
+            PersistentTemporaryDirectory=lambda: tempfile.mkdtemp(dir=directory.name))
+        modules = patch.dict(sys.modules, {
+            'calibre': SimpleNamespace(sanitize_file_name=lambda name: name.replace(':', '_')),
+            'calibre.ptempfile': self.ptempfile,
+            'calibre.utils.filenames': SimpleNamespace(shorten_components_to=lambda limit, names: names),
+        })
         modules.start()
         self.addCleanup(modules.stop)
 
@@ -76,6 +81,24 @@ class BackloadingTest(unittest.TestCase):
         self.assertEqual(Path(last).suffix, '.xtch')
         self.assertEqual(Path(last).read_bytes(), b'last')
 
+    def test_preserves_names_for_metadata_fallback_without_overwriting_duplicates(self):
+        # Calibre infers the title and author from the basename if there is no
+        # metadata reader for the format or embedded metadata is disabled.
+        name = 'Winter Sun - Ana May.epub'
+        paths = ['One/' + name, 'Two/' + name, r'\Books\花与雪.xtc']
+        replies = [response(b'first'), response(b'second'), response(b'third')]
+        with patch('urllib.request.urlopen', side_effect=replies):
+            files = [Path(p) for p in self.device.prepare_addable_books(paths)]
+        self.assertEqual([p.name for p in files], [name, name, '花与雪.xtc'])
+        self.assertEqual([p.read_bytes() for p in files], [b'first', b'second', b'third'])
+
+    def test_sanitizes_only_the_local_basename(self):
+        remote = '/A/Notes: Spring.xtch'
+        with patch('urllib.request.urlopen', return_value=response(b'data')) as get:
+            local, = self.device.prepare_addable_books([remote])
+        self.assertEqual(Path(local).name, 'Notes_ Spring.xtch')
+        self.assertEqual(parse_qs(urlsplit(get.call_args.args[0]).query)['path'], [remote])
+
     def test_failed_cleanup_keeps_the_download_error_and_continues(self):
         with patch('urllib.request.urlopen', side_effect=[OSError('offline'), response(b'ok')]), \
                 patch('os.remove', side_effect=PermissionError('busy')) as remove:
@@ -87,9 +110,9 @@ class BackloadingTest(unittest.TestCase):
         self.assertEqual(Path(good).read_bytes(), b'ok')
 
     def test_tempfile_creation_failure_cannot_remove_the_previous_download(self):
-        create = self.ptempfile.PersistentTemporaryFile
-        with patch.object(self.ptempfile, 'PersistentTemporaryFile',
-                          side_effect=[create('.epub'), OSError('full')]), \
+        create = self.ptempfile.PersistentTemporaryDirectory
+        with patch.object(self.ptempfile, 'PersistentTemporaryDirectory',
+                          side_effect=[create(), OSError('full')]), \
                 patch('urllib.request.urlopen', return_value=response(b'keep')):
             first, error = self.device.prepare_addable_books(['/first.epub', '/second.epub'])
         self.assertEqual(error[0], '/second.epub')
