@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -826,6 +827,33 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
             self._log(f'[CrossPoint] library index unavailable: {exc}')
             return None
 
+    def _series_title_matches(self, library, lpath, stem):
+        """Check {author_sort}/{series} - {series_index} - {title}."""
+        from calibre.ebooks.metadata import fmt_sidx
+
+        api, index = library
+        folder = self._norm_title(os.path.basename(os.path.dirname(lpath)))
+        if not folder:
+            return []
+        matches = []
+        # Both the series and title may themselves contain " - ".
+        for separator in re.finditer(' - ', stem):
+            prefix = stem[:separator.start()]
+            if prefix != '-' and ' - ' not in prefix:
+                continue  # A plain Title - Author has no series prefix.
+            title = self._norm_title(stem[separator.end():])
+            for bid in index.get(title, ()):
+                if self._norm_title(api.field_for('author_sort', bid)) != folder:
+                    continue
+                series = api.field_for('series', bid)
+                expected = '-'  # With no series, the template yields "- - Title".
+                if series:
+                    number = fmt_sidx(api.field_for('series_index', bid))
+                    expected = f'{series} - {number}'
+                if self._norm_title(expected) == self._norm_title(prefix):
+                    matches.append(bid)
+        return matches
+
     def _match_from_library(self, library, lpath):
         """Find the library book matching a device file name. Returns Metadata|None.
 
@@ -839,6 +867,10 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
         candidates = list(index.get(self._norm_title(stem), ()))
         if not candidates and ' - ' in stem:
             candidates = list(index.get(self._norm_title(stem.rsplit(' - ', 1)[0]), ()))
+            if not candidates:
+                candidates = self._series_title_matches(library, lpath, stem)
+                if len(candidates) != 1:
+                    return None
         if not candidates:
             return None
         if len(candidates) > 1:
