@@ -806,8 +806,8 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
         """Index the current library as normalized-title -> [book_id].
 
         Lets ``books()`` match a device file to a library book by name without
-        downloading anything. Returns ``(api, index)`` or None if the library
-        isn't available (e.g. no GUI).
+        downloading anything. The sort-title index is populated only if a
+        series-template filename needs it. Returns None without a library.
         """
         try:
             from calibre.gui2.ui import get_gui
@@ -822,18 +822,18 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
                 key = self._norm_title(title)
                 if key:
                     index.setdefault(key, []).append(bid)
-            return (api, index)
+            return (api, index, {})
         except Exception as exc:
             self._log(f'[CrossPoint] library index unavailable: {exc}')
             return None
 
     def _series_title_matches(self, library, lpath, stem):
         """Check {author_sort}/{series} - {series_index} - {title}."""
-        from calibre.ebooks.metadata import fmt_sidx
+        from calibre.ebooks.metadata import fmt_sidx, title_sort
 
-        api, index = library
+        api, index, sorted_index = library
         folder = self._norm_title(os.path.basename(os.path.dirname(lpath)))
-        if not folder:
+        if not folder or not index:
             return []
         matches = []
         # Both the series and title may themselves contain " - ".
@@ -841,16 +841,29 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
             prefix = stem[:separator.start()]
             if prefix != '-' and ' - ' not in prefix:
                 continue  # A plain Title - Author has no series prefix.
+            # Calibre's default library_order uses the book's stored sort
+            # title and moves leading articles to the end of series names.
+            if not sorted_index:
+                for bid, value in api.all_field_for('sort', api.all_book_ids()).items():
+                    if not value:
+                        value = title_sort(api.field_for('title', bid) or '', order='library_order')
+                    if value:
+                        sorted_index.setdefault(self._norm_title(value), []).append(bid)
             title = self._norm_title(stem[separator.end():])
-            for bid in index.get(title, ()):
+            raw = set(index.get(title, ()))
+            ordered = set(sorted_index.get(title, ()))
+            prefix = self._norm_title(prefix)
+            for bid in raw | ordered:
                 if self._norm_title(api.field_for('author_sort', bid)) != folder:
                     continue
                 series = api.field_for('series', bid)
-                expected = '-'  # With no series, the template yields "- - Title".
+                expected = sorted_prefix = '-'  # No series yields "- - Title".
                 if series:
                     number = fmt_sidx(api.field_for('series_index', bid))
-                    expected = f'{series} - {number}'
-                if self._norm_title(expected) == self._norm_title(prefix):
+                    expected = self._norm_title(f'{series} - {number}')
+                    ordered_series = title_sort(series, order='library_order')
+                    sorted_prefix = self._norm_title(f'{ordered_series} - {number}')
+                if (bid in raw and prefix == expected) or (bid in ordered and prefix == sorted_prefix):
                     matches.append(bid)
         return matches
 
@@ -862,7 +875,7 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
         share a title, an author appearing in the device path disambiguates;
         if still ambiguous, returns None rather than risk a wrong mark.
         """
-        api, index = library
+        api, index, _ = library
         stem = os.path.splitext(os.path.basename(lpath))[0]
         candidates = list(index.get(self._norm_title(stem), ()))
         if not candidates and ' - ' in stem:

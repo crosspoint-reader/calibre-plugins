@@ -23,25 +23,32 @@ with patch.dict(sys.modules, {
     from test_library_driver.driver import CrossPointDevice
 
 
-def book(title, author_sort='Dinniman, Matt', series=None, index=None):
+def book(title, author_sort='Dinniman, Matt', series=None, index=None, sort=None):
     author = ' '.join(reversed(author_sort.split(', ')))
     return dict(title=title, author_sort=author_sort, authors=[author],
-                series=series, series_index=index)
+                series=series, series_index=index, sort=sort or title)
+
+
+def title_sort(series, order):
+    return series[4:] + ', The' if order == 'library_order' and series.startswith('The ') else series
 
 
 class LibraryMatchTest(unittest.TestCase):
     def match(self, path, *books):
         driver = CrossPointDevice.__new__(CrossPointDevice)
-        api = SimpleNamespace(field_for=lambda field, bid: books[bid][field])
+        api = SimpleNamespace(
+            all_book_ids=lambda: range(len(books)),
+            all_field_for=lambda field, ids: {bid: books[bid][field] for bid in ids},
+            field_for=lambda field, bid: books[bid][field])
         with patch.dict(sys.modules, {
             'calibre.utils.filenames': SimpleNamespace(ascii_filename=lambda s: s.replace(':', '_')),
-            'calibre.ebooks.metadata': SimpleNamespace(fmt_sidx=lambda n: f'{n:g}'),
+            'calibre.ebooks.metadata': SimpleNamespace(fmt_sidx=lambda n: f'{n:g}', title_sort=title_sort),
+            'calibre.gui2.ui': SimpleNamespace(get_gui=lambda: SimpleNamespace(
+                current_db=SimpleNamespace(new_api=api))),
         }):
-            index = {}
             for bid, record in enumerate(books):
                 record['uuid'] = f'book-{bid}'
-                index.setdefault(driver._norm_title(record['title']), []).append(bid)
-            return driver._match_from_library((api, index), path)
+            return driver._match_from_library(driver._build_library_index(), path)
 
     def test_series_template_with_and_without_a_series(self):
         for title, prefix, series, number in [
@@ -54,6 +61,21 @@ class LibraryMatchTest(unittest.TestCase):
                 self.assertIsNotNone(match)
                 self.assertEqual((match.title, match.authors, match.uuid),
                                  (title, ['Matt Dinniman'], 'book-0'))
+
+    def test_library_order_uses_title_sort_and_sorted_series_together(self):
+        candidate = book('The Sun', series='The Sky', index=1, sort='Sun, The')
+        for stem in ['Sky, The - 1 - Sun, The', 'The Sky - 1 - The Sun']:
+            self.assertEqual(self.match(f'/Dinniman, Matt/{stem}.epub', candidate).title, 'The Sun')
+        self.assertIsNone(self.match('/Dinniman, Matt/The Sky - 1 - Sun, The.epub', candidate))
+        self.assertIsNone(self.match('/Dinniman, Matt/Sky, The - 1 - The Sun.epub', candidate))
+        no_series = book('The Sun', sort='Custom sort')
+        self.assertEqual(self.match('/Dinniman, Matt/- - Custom sort.xtc', no_series).title, 'The Sun')
+
+    def test_ambiguous_sort_titles_do_not_override_exact_titles(self):
+        actual = book('The Sun', series='Sky', index=1, sort='Sun, The')
+        other = book('Sun, The', series='Sky', index=1)
+        self.assertIsNone(self.match('/Dinniman, Matt/Sky - 1 - Sun, The.epub', actual, other))
+        self.assertEqual(self.match('/Dinniman, Matt/Sun, The.epub', actual, other).uuid, 'book-1')
 
     def test_full_title_and_title_before_author_still_take_precedence(self):
         path = '/Dinniman, Matt/DCC - 7 - One.epub'
