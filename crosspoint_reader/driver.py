@@ -1,8 +1,10 @@
 import os
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import suppress
 
 from calibre.devices.errors import ControlError
 from calibre.devices.interface import DevicePlugin
@@ -30,6 +32,7 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
 
     FORMATS = ['epub', 'xtc', 'xtch']
     ALL_FORMATS = ['epub', 'xtc', 'xtch']
+    BACKLOADING_ERROR_MESSAGE = None
     SUPPORTS_SUB_DIRS = True
     MUST_READ_METADATA = False
     MANAGES_DEVICE_PRESENCE = True
@@ -780,13 +783,41 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
         params = urllib.parse.urlencode({'path': path})
         try:
             with urllib.request.urlopen(url + '?' + params, timeout=10) as resp:
+                expected = resp.headers.get('Content-Length')
+                received = 0
                 while True:
                     chunk = resp.read(65536)
                     if not chunk:
                         break
                     outfile.write(chunk)
+                    received += len(chunk)
+                # A sized read can reach EOF without raising IncompleteRead.
+                if expected is not None and received != int(expected):
+                    raise OSError(f'Expected {expected} bytes, received {received}')
         except Exception as exc:
             raise ControlError(desc=f'Failed to download {path}: {exc}')
+
+    def prepare_addable_books(self, paths):
+        """Download each selection for Calibre's Add to library action."""
+        from calibre.ptempfile import PersistentTemporaryFile
+
+        results = []
+        for path in paths:
+            temp_path = None
+            try:
+                remote = self._normalize_device_path(path)
+                with PersistentTemporaryFile(suffix=os.path.splitext(remote)[1]) as tf:
+                    temp_path = tf.name
+                    self.get_file(remote, tf)
+            except Exception as exc:
+                results.append((path, exc, traceback.format_exc()))
+                # PersistentTemporaryFile otherwise keeps partial downloads until exit.
+                if temp_path is not None:
+                    with suppress(OSError):
+                        os.remove(temp_path)
+            else:
+                results.append(temp_path)
+        return results
 
     def _download_temp(self, path):
         from calibre.ptempfile import PersistentTemporaryFile
