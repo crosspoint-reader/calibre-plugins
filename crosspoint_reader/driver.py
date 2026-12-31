@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -38,6 +39,7 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
     SUPPORTS_DEVICE_DB = False
     # Disable Calibre's device cache so we always refresh from device.
     device_is_usb_mass_storage = False
+    _reader_name_key = None
 
     def __init__(self, path):
         super().__init__(path)
@@ -129,10 +131,15 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
         return False
 
     def _detect_device_model(self):
-        """Query /api/status for the device model (X3/X4), like the web UI."""
+        """Read the model and optional plugin-specific ID in one status request."""
+        self.device_model = None
+        self._reader_name_key = None
         try:
-            status = self._http_get_json('/api/status', timeout=4)
-            model = (status or {}).get('device')
+            status = self._http_get_json('/api/status', params={'plugin': 'calibre'}, timeout=4) or {}
+            reader_id = status.get('deviceId')
+            if isinstance(reader_id, str) and re.fullmatch('[0-9a-fA-F]{64}', reader_id):
+                self._reader_name_key = 'reader:' + reader_id.lower()
+            model = status.get('device')
             if model in ('X3', 'X4'):
                 self.device_model = model
                 self._log(f'[CrossPoint] detected device model: {model}')
@@ -149,9 +156,11 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
 
     def get_device_information(self, end_session=True):
         device_id = self._device_id()
+        # Use host-based names only when the firmware supplies no usable ID.
+        name_key = self._reader_name_key or device_id
         device_info = {
             'device_store_uuid': device_id,
-            'device_name': PREFS.get('device_names', {}).get(device_id, self.gui_name),
+            'device_name': PREFS.get('device_names', {}).get(name_key, self.gui_name),
             'location_code': 'main',
             'device_version': '1',
         }
@@ -162,10 +171,11 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
             return
         # Keep the display name local to this Calibre installation and device.
         names = PREFS.get('device_names', {}).copy()
+        name_key = self._reader_name_key or self._device_id()
         if name:
-            names[self._device_id()] = name
+            names[name_key] = name
         else:
-            names.pop(self._device_id(), None)
+            names.pop(name_key, None)
         PREFS['device_names'] = names
 
     def reset(self, key='-1', log_packets=False, report_progress=None, detected_device=None):
@@ -899,6 +909,7 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
 
     def eject(self):
         self.is_connected = False
+        self._reader_name_key = None
         self.ejected = True
         self.eject_misses = 0
 
@@ -910,3 +921,4 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
 
     def stop_plugin(self):
         self.is_connected = False
+        self._reader_name_key = None
