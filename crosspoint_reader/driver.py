@@ -148,14 +148,25 @@ class CrossPointDevice(DeviceConfig, DevicePlugin):
         return True
 
     def get_device_information(self, end_session=True):
-        host = self.device_host or PREFS['host']
+        device_id = self._device_id()
         device_info = {
-            'device_store_uuid': 'crosspoint-' + host.replace('.', '-'),
-            'device_name': 'CrossPoint Reader',
+            'device_store_uuid': device_id,
+            'device_name': PREFS.get('device_names', {}).get(device_id, self.gui_name),
             'location_code': 'main',
             'device_version': '1',
         }
         return (self.gui_name, '1', '1', '', {'main': device_info})
+
+    def set_driveinfo_name(self, location_code, name):
+        if location_code != 'main':
+            return
+        # Keep the display name local to this Calibre installation and device.
+        names = PREFS.get('device_names', {}).copy()
+        if name:
+            names[self._device_id()] = name
+        else:
+            names.pop(self._device_id(), None)
+        PREFS['device_names'] = names
 
     def reset(self, key='-1', log_packets=False, report_progress=None, detected_device=None):
         self.set_progress_reporter(report_progress)
