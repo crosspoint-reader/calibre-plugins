@@ -130,6 +130,25 @@ def anchor_at(nodes, offset):
     raise ValueError('unknown text offset')
 
 
+class ParagraphSplitTest(unittest.TestCase):
+    def test_sentence_endings_keep_quotes_and_whitespace(self):
+        for first in ('"Wait." ', '«Again!»  ', '“Ready?”\n', 'هل نعود؟ ', '『待って。』 ', 'Earlier. Now…\t'):
+            with self.subTest(first=first):
+                text = first + 'Go home now.'
+                self.assertEqual(textsplit.split_text_sentences(text, len(first) + 8),
+                                 [first, 'Go home now.'])
+
+    def test_sentence_can_finish_just_beyond_the_target(self):
+        first = 'along the river ' * 80 + 'we walked. '
+        second = 'under the trees ' * 80 + 'we rested.'
+        html = '<p id="walk" class="story">%s%s</p>' % (first, second)
+        self.assertEqual(textsplit.split_big_paragraphs(html),
+                         ('<p id="walk" class="story">%s</p><p class="story">%s</p>' % (first, second), True))
+
+    def test_overlong_sentence_still_splits_at_spaces(self):
+        self.assertEqual(textsplit.split_text_sentences('one two three', 9), ['one two ', 'three'])
+
+
 class PositionMapTest(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -217,6 +236,35 @@ class PositionMapTest(unittest.TestCase):
             self.assertNotIn(MAP_PATH, output.namelist())
         source, optimized = self.read_bodies()
         self.assertEqual(source, optimized)
+
+    def test_crlf_at_split_limit_is_one_newline_in_the_position_map(self):
+        text = 'word ' * 319 + 'End.\r\n' + 'tail ' * 400
+        self.assertEqual(text[textsplit.PARA_LIMIT - 1:textsplit.PARA_LIMIT + 1], '\r\n')
+        write_fixture(self.source, long=False, first_prefix='<p>%s</p>' % text)
+        self.optimize()
+        position_map = self.read_map()
+        source, optimized = self.read_bodies()
+        self.assertEqual(position_map['status'], 'mapped')
+        self.assert_ranges(position_map, source, optimized)
+
+    def test_quoted_dialogue_keeps_sentences_and_reading_positions(self):
+        line = '“Which trail winds past the old bridge?” '
+        write_fixture(self.source, long=False, first_prefix='<p><em>%s</em></p>' % (line * 50))
+        self.optimize()
+        position_map = self.read_map()
+        source, optimized = self.read_bodies()
+        self.assertEqual(position_map['status'], 'mapped')
+        self.assert_ranges(position_map, source, optimized)
+
+        before = '/main[1]/p[1]/em[1]/text()[1]'
+        after = '/main[1]/p[2]/em[1]/text()[1]'
+        self.assertTrue(optimized[0][before].endswith(line))
+        self.assertTrue(optimized[0][after].startswith(line))
+        cut = len(optimized[0][before])
+        self.assertEqual(self.assert_round_trip(position_map, source, optimized, (0, before, cut - 1)),
+                         (0, before, cut - 1))
+        self.assertEqual(self.assert_round_trip(position_map, source, optimized, (0, before, cut)),
+                         (0, after, 0))
 
     def test_indented_chapter_preserves_body_and_inline_whitespace(self):
         write_fixture(self.source, indented=True)

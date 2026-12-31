@@ -46,6 +46,9 @@ BLOCK_RE = re.compile(r'<(?:p|div|table|ul|ol)\b')
 # Inline wrappers that may be split into several same-tag siblings. Some
 # publishers wrap entire multi-KB paragraphs in a single <span>.
 INLINE_WRAP = ('span', 'em', 'i', 'b', 'strong', 'a', 'u', 'small', 'sub', 'sup')
+# A sentence can end inside a quotation or bracket. Keep the closing
+# punctuation and the following whitespace together on the same side.
+SENTENCE_END_RE = re.compile(r"""[.!?…！？。؟۔।॥]["'”’»›)\]）」』]*[ \t\r\n]+""")
 
 
 # ---------------------------------------------------------------------------
@@ -92,24 +95,34 @@ def parse_nodes(s):
     return nodes
 
 
-def split_text_sentences(text, target):
-    """Split a text run into pieces of ~target bytes at sentence/space boundaries.
+def split_text_sentences(text, target, limit=None):
+    """Prefer the last sentence ending by target, or the first one up to limit.
 
     Lossless: the boundary whitespace stays with the preceding piece, so
     ``''.join(pieces) == text`` always holds (pieces may later be re-joined
     inside one paragraph, where a dropped space would corrupt the text)."""
+    if limit is None:
+        limit = target
     pieces = []
-    while len(text) > target:
-        cut = text.rfind('. ', 0, target)
-        if cut != -1:
-            cut += 2
-        else:
-            cut = text.rfind(' ', 0, target) + 1
-            if cut == 0:
+    start = 0
+    while len(text) - start > limit:
+        cut = None
+        # XML normalizes CRLF to one newline. A tag between them makes two.
+        end = start + limit
+        if text.startswith('\r\n', end - 1):
+            end -= 1
+        for match in SENTENCE_END_RE.finditer(text, start, end):
+            if cut is not None and match.end() > start + target:
                 break
-        pieces.append(text[:cut])
-        text = text[cut:]
-    pieces.append(text)
+            cut = match.end()
+        if cut is None:
+            # A single sentence can itself exceed the firmware's limit.
+            cut = text.rfind(' ', start, start + target) + 1
+            if not cut:
+                break
+        pieces.append(text[start:cut])
+        start = cut
+    pieces.append(text[start:])
     return pieces
 
 
@@ -123,7 +136,7 @@ def _group_inline(inner):
 
     for tok in parse_nodes(inner):
         if len(tok) > PARA_LIMIT and not tok.startswith('<'):
-            pieces = split_text_sentences(tok, PARA_TARGET)
+            pieces = split_text_sentences(tok, PARA_TARGET, PARA_LIMIT)
         elif len(tok) > PARA_LIMIT and tok.startswith('<'):
             mm = re.match(r'(<(\w+)[^>]*>)(.*)(</\2>)$', tok, re.S)
             if mm and mm.group(2).lower() in INLINE_WRAP \
